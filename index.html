@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>소리결 · 영어 실시간 번역</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fb;color:#152543;font:16px/1.6 "Malgun Gothic",sans-serif;letter-spacing:-.03em}
+main{max-width:800px;margin:auto;padding:clamp(18px,5vw,44px) 18px}
+header,.pair,.status,button,footer{display:flex;align-items:center;gap:10px}
+header,footer{justify-content:space-between}header b{font-size:22px;display:flex;align-items:center;gap:9px}
+svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round}
+header svg{color:#3059ee;width:30px;height:30px}
+.pair{font-weight:bold;font-size:14px}.pair svg{width:18px;color:#7885a0}
+article{margin:26px 0 16px;background:white;border:1px solid #dde5f2;border-radius:26px;box-shadow:0 10px 32px #28457609;overflow:hidden}
+.status{font-size:14px;font-weight:bold;color:#54627b;padding:20px 24px;border-bottom:1px solid #eef1f7}
+.status:before{content:"";width:9px;height:9px;border-radius:100%;background:#a7b3c9}
+.live:before{background:#00ac81;box-shadow:0 0 0 5px #e0f9ee}
+#feed{height:clamp(290px,46dvh,560px);overflow:auto;padding:0 24px;overflow-wrap:anywhere}
+#empty{height:100%;display:grid;place-content:center;text-align:center;color:#64738d;font-size:15px}
+h1{font-size:clamp(21px,4vw,29px);margin:20px 0 6px;color:#192c50}
+#wave{display:flex;gap:5px;align-items:center;justify-content:center;height:62px}
+i{width:5px;border-radius:6px;background:#4263ed}.active i{animation:pulse .7s infinite alternate}
+@keyframes pulse{to{transform:scaleY(.35)}}
+section{padding:19px 0;border-bottom:1px solid #edf0f7}section b{display:block;font-size:clamp(21px,3.5vw,28px);line-height:1.5;white-space:pre-wrap}section span{display:block;color:#62708a;margin-top:7px;letter-spacing:0}
+.draft b{color:#3059dd}
+footer{padding:18px 22px;border-top:1px solid #eef1f7}
+button{border:0;border-radius:16px;background:#3155e8;color:white;justify-content:center;font-family:inherit;font-size:17px;font-weight:bold;cursor:pointer;width:100%;padding:16px}
+button:hover{filter:brightness(.94)}button.stop{background:#203458}
+#msg{color:#ac332a;font-weight:bold;margin:10px 0}details,p,#msg{font-size:14px;padding:0 8px}details,p{color:#52627f}summary{cursor:pointer;font-weight:bold}
+input{width:100%;border:1px solid #cbd6e9;border-radius:10px;padding:12px;font-size:16px;margin-top:4px}label{display:block;margin:12px 0}
+p{margin:12px 0}a{color:#254bc9}
+</style>
+<main>
+<header><b><svg viewBox="0 0 30 30" stroke-width="3"><path d="M3 12v6m6-13v20M15 9v12M21 3v24m6-16v8"/></svg>소리결</b>
+<div class="pair">영어 <svg viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></svg> 한국어</div></header>
+<article>
+<div id="state" class="status" role="status">준비 중</div>
+<div id="feed" role="log" aria-label="실시간 자막"><div id="empty">
+<div id="wave" aria-hidden="true"></div>
+<h1 id="heading">영어를 한국어 자막으로</h1><div id="hint">번역 시작을 누르고 마이크를 허용하세요.</div>
+</div></div>
+<footer><button id="go" disabled><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6"/></svg>번역 시작</button></footer>
+</article>
+<div id="msg" role="alert"></div>
+<details id="settings"><summary id="mode">연결 방식 확인 중</summary>
+<div id="info"></div>
+<label>Azure Speech 지역 코드<input id="region" placeholder="예) koreacentral" autocapitalize="off" spellcheck="false"></label>
+<label>Azure Speech 키<input id="key" type="password" autocomplete="off" placeholder="개인용 키 입력"></label>
+<a href="https://portal.azure.com/" target="_blank" rel="noopener">Azure 포털 열기 ↗</a>
+</details>
+<p id="privacy"></p>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), go=$('go'), feed=$('feed'), startLabel=go.innerHTML;
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const languages={sourceLanguage:'en',targetLanguage:'ko'};
+let local=false,session=null,translator,loading;
+[12,22,36,20,48,60,38,24,46,32,16,26,12].forEach((h,n)=>{
+ const bar=document.createElement('i');bar.style.cssText='height:'+h+'px;animation-delay:-'+n*.17+'s;opacity:'+(1-Math.abs(n-6)*.09);$('wave').append(bar);
+});
+function describe(){
+ const cloud=!local||!!$('key').value.trim();
+ $('mode').textContent=cloud?'Azure Speech 연결 설정':'Chrome 내장 번역 · 연결 설정';
+ $('info').textContent=local?'키 없이 시작할 수 있습니다. Azure를 쓰려면 아래 두 항목을 입력하세요.':'이 기기에서는 Azure 포털의 Speech 리소스에서 키와 지역을 확인해 입력하세요.';
+ $('privacy').textContent=(cloud?'음성이 Microsoft Azure로 전송되며 요금이 발생할 수 있습니다. 키는 이 페이지에 저장하지 않습니다.':'음성 인식 시 오디오가 브라우저 제공업체로 전송될 수 있습니다. 번역은 기기에서 처리합니다.')+' 새로고침하면 자막이 지워집니다.';
+}
+$('key').oninput=describe;
+(async()=>{
+ try{local=!!(SR&&window.Translator&&(await Translator.availability(languages))!=='unavailable')}catch{}
+ describe();$('settings').open=!local;go.disabled=false;
+ $('state').textContent=local?'번역 대기 중':'Azure 연결 대기 중';
+ if(!local)$('hint').textContent='아래 연결 설정에 지역과 키를 입력하세요.';
+ if(!isSecureContext||!navigator.mediaDevices){
+ $('msg').textContent='마이크를 쓰려면 HTTPS 또는 localhost로 열어 주세요.';go.disabled=true}
+})();
+function status(text,live=false){
+ $('state').textContent=text;$('state').className=live?'status live':'status';
+ $('wave').className=live?'active':'';
+ $('heading').textContent=live?'영어로 말씀해 주세요':'영어를 한국어 자막으로';
+ $('hint').textContent=live?'말하는 동안 이곳에 자막이 표시됩니다.':'번역 시작을 누르고 마이크를 허용하세요.';
+}
+function line(s,en,ko,final){
+ if(session!==s||(!en&&!ko))return;
+ let row=s.row;
+ const follow=feed.scrollHeight-feed.scrollTop-feed.clientHeight<90;
+ if(!row){
+ $('empty').style.display='none';row=s.row=document.createElement('section');
+ row.append(document.createElement('b'),document.createElement('span'));feed.append(row);
+ while(feed.childElementCount>101)feed.children[1].remove();
+ }
+ row.className=final?'':'draft';row.lastChild.textContent=en;
+ if(ko)row.firstChild.textContent=ko;
+ else if(!row.firstChild.textContent)row.firstChild.textContent='번역 중…';
+ if(follow)feed.scrollTop=feed.scrollHeight;
+ if(final)s.row=null;
+ return row;
+}
+function finish(s,error=''){
+ if(session!==s)return;
+ if(s.rec&&s.row)translate(s,s.row.lastChild.textContent,true);
+ session=null;clearTimeout(s.restart);clearTimeout(s.timer);
+ if(s.row){s.row.className='';if(s.row.firstChild.textContent==='번역 중…')s.row.firstChild.textContent='번역 미완료'}
+ s.stream?.getTracks().forEach(t=>t.stop());
+ try{s.rec?.abort()}catch{}
+ try{s.azure?.close()}catch{}
+ go.innerHTML=startLabel;go.className='';$('region').disabled=$('key').disabled=false;
+ status(error?'연결 확인 필요':'번역 중지됨');$('msg').textContent=error;
+}
+function listening(s){if(session===s){status('듣고 있어요',true);$('settings').open=false}}
+function browserListen(s){
+ if(session!==s)return;
+ const r=s.rec=new SR();r.lang='en-US';r.interimResults=true;r.continuous=true;
+ r.onstart=()=>listening(s);
+ r.onresult=e=>{
+ if(session!==s)return;
+ s.retries=0;
+ let partial='';
+ for(let i=e.resultIndex;i<e.results.length;i++){
+ const item=e.results[i];if(item.isFinal)translate(s,item[0].transcript.trim(),true);
+ else partial+=item[0].transcript;
+ }
+ if(partial.trim())translate(s,partial.trim(),false);
+ };
+ r.onerror=e=>{
+ if(e.error==='no-speech')return;
+ finish(s,({'not-allowed':'사이트의 마이크 권한을 허용하세요.','audio-capture':'마이크 연결을 확인하세요.',network:'인터넷 또는 음성 인식 서비스 연결을 확인하세요.'})[e.error]||'음성 인식 오류 · '+e.error);
+ };
+ r.onend=()=>{
+ if(session!==s)return;
+ if(++s.retries>5)return finish(s,'음성이 감지되지 않았습니다. 다시 시작하세요.');
+ if(s.row)translate(s,s.row.lastChild.textContent,true);
+ s.restart=setTimeout(()=>{try{browserListen(s)}catch{finish(s,'마이크를 다시 시작하세요.')}},350);
+ };
+ r.start();
+}
+function translate(s,en,final){
+ if(!en)return;
+ const row=line(s,en,'',final),version=row.version=(row.version||0)+1;
+ clearTimeout(s.timer);
+ async function run(){
+ try{
+ const ko=await translator.translate(en);
+ if(row.version===version&&(final||session===s)){
+ const follow=feed.scrollHeight-feed.scrollTop-feed.clientHeight<90;
+ row.firstChild.textContent=ko;if(follow)feed.scrollTop=feed.scrollHeight;
+ }
+ }catch{if(row.version===version)row.firstChild.textContent='번역 실패'}
+ }
+ if(final||Date.now()-s.last>450){s.last=Date.now();run()}
+ else s.timer=setTimeout(()=>{s.last=Date.now();run()},450-(Date.now()-s.last));
+}
+function sdk(){
+ if(!loading)loading=new Promise((resolve,reject)=>{
+ const script=document.createElement('script');
+ script.src='https://cdn.jsdelivr.net/npm/microsoft-cognitiveservices-speech-sdk@1.52.0/distrib/browser/microsoft.cognitiveservices.speech.sdk.bundle-min.js';
+ script.onload=()=>resolve(window.SpeechSDK);script.onerror=()=>{loading=null;reject(Error())};document.head.append(script);
+ });return loading;
+}
+async function azureListen(s,key,region){
+ const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+ if(session!==s){stream.getTracks().forEach(t=>t.stop());return}
+ s.stream=stream;
+ const A=await sdk();if(session!==s)return;
+ A.Recognizer.enableTelemetry(false);
+ const config=A.SpeechTranslationConfig.fromSubscription(key,region);
+ config.speechRecognitionLanguage='en-US';config.addTargetLanguage('ko');
+ const r=s.azure=new A.TranslationRecognizer(config,A.AudioConfig.fromStreamInput(stream));
+ const fail=()=>finish(s,'Azure 연결이 끊겼습니다. 지역 코드, 키, 사용량과 인터넷 연결을 확인하세요.');
+ r.recognizing=(_,e)=>line(s,e.result.text,e.result.translations?.get('ko'),false);
+ r.recognized=(_,e)=>{
+ if(e.result.reason===A.ResultReason.TranslatedSpeech)line(s,e.result.text,e.result.translations.get('ko')||'번역 미수신',true);
+ else if(session===s&&s.row){s.row.remove();s.row=null;if(feed.childElementCount===1)$('empty').style.display='grid'}
+ };
+ r.canceled=fail;r.sessionStopped=fail;
+ r.startContinuousRecognitionAsync(()=>listening(s),fail);
+}
+go.onclick=async()=>{
+ if(session)return finish(session);
+ const key=$('key').value.trim(),region=$('region').value.trim().toLowerCase(),cloud=!local||!!key;
+ if(cloud&&(!key||!(/^[a-z][a-z0-9]{2,35}$/).test(region))){
+ $('settings').open=true;$('msg').textContent='Azure Speech 지역 코드와 키를 확인하세요.';return}
+ if(!navigator.onLine){$('msg').textContent='인터넷 연결을 확인하세요.';return}
+ const s=session={retries:0,last:0};
+ $('msg').textContent='';$('region').disabled=$('key').disabled=true;
+ go.className='stop';go.textContent='■　번역 중지';status('연결 중…');
+ try{
+ if(cloud)return await azureListen(s,key,region);
+ if(!translator){
+ status('한국어 번역 모델 준비 중…');
+ translator=await Translator.create({...languages,monitor(m){
+ m.addEventListener('downloadprogress',e=>{if(session===s)status('번역 모델 다운로드 중 · '+Math.round(e.loaded*100)+'%')})
+ }});
+ }
+ browserListen(s);
+ }catch(e){finish(s,e.name==='NotAllowedError'?'마이크 권한과 브라우저 설정을 확인하세요.':cloud?'마이크와 Azure SDK 연결을 확인하세요.':'내장 번역을 시작할 수 없습니다. Chrome을 업데이트하거나 Azure 설정을 사용하세요.')}
+};
+window.addEventListener('offline',()=>{if(session)finish(session,'인터넷 연결이 끊겼습니다.')});
+window.addEventListener('pagehide',()=>{if(session)finish(session);$('key').value='';describe()});
+</script>
+</html>
+
