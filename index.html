@@ -17,11 +17,11 @@ article{margin:26px 0 16px;background:white;border:1px solid #dde5f2;border-radi
 .live:before{background:#00ac81;box-shadow:0 0 0 5px #e0f9ee}
 #feed{height:clamp(290px,46dvh,560px);overflow:auto;padding:0 24px;overflow-wrap:anywhere}
 #empty{height:100%;display:grid;place-content:center;text-align:center;color:#64738d;font-size:15px}
-h1{font-size:clamp(21px,4vw,29px);margin:20px 0 6px;color:#192c50}
+h1{font-size:clamp(19px,3vw,23px);margin:20px 0 6px;color:#192c50}
 #wave{display:flex;gap:5px;align-items:center;justify-content:center;height:62px}
 i{width:5px;border-radius:6px;background:#4263ed}.active i{animation:pulse .7s infinite alternate}
 @keyframes pulse{to{transform:scaleY(.35)}}
-section{padding:19px 0;border-bottom:1px solid #edf0f7}section b{display:block;font-size:clamp(21px,3.5vw,28px);line-height:1.5;white-space:pre-wrap}section span{display:block;color:#62708a;margin-top:7px;letter-spacing:0}
+section{padding:14px 0;border-bottom:1px solid #edf0f7}section b{display:block;font-size:clamp(17px,2.7vw,21px);line-height:1.5;white-space:pre-wrap}section span{font-size:14px;display:block;color:#62708a;margin-top:7px;letter-spacing:0}
 .draft b{color:#3059dd}
 footer{padding:18px 22px;border-top:1px solid #eef1f7}
 button{border:0;border-radius:16px;background:#3155e8;color:white;justify-content:center;font-family:inherit;font-size:17px;font-weight:bold;cursor:pointer;width:100%;padding:16px}
@@ -42,14 +42,69 @@ p{margin:12px 0}a{color:#254bc9}
 <footer><button id="go" disabled><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6"/></svg>번역 시작</button></footer>
 </article>
 <div id="msg" role="alert"></div>
-<progress id="level" max="100" value="0" style="width:100%;height:12px;accent-color:#3155e8" aria-label="마이크 입력 크기"></progress>
-<p id="notice">처음에는 음성·번역 모델 약 350MB를 받습니다. Wi-Fi를 권장합니다. 준비가 끝난 뒤 말씀하세요.</p>
+<progress id="level" max="100" value="0" style="width:100%;height:12px;accent-color:#3155e8" aria-label="말소리 감지"></progress>
+<p id="notice">처음에는 음성·번역 모델 약 410MB를 받습니다. Wi-Fi를 권장합니다. 위 막대는 말소리를 감지할 때 움직입니다.</p>
 <button id="sample" style="background:#e3ebff;color:#29459a;padding:11px;font-size:15px">마이크 없이 예제 음성으로 테스트</button>
 <p>로그인 없이 기기에서 처리합니다. 최근 자막 100개만 화면에 남으며 새로고침하면 사라집니다.</p>
 <details><summary>모델 및 라이선스</summary>
-<a href="https://huggingface.co/Xenova/whisper-tiny.en">Whisper tiny.en · OpenAI / Xenova</a><br>
+<a href="https://github.com/snakers4/silero-vad">Silero VAD v5 · MIT</a><br>
+<a href="https://huggingface.co/Xenova/whisper-base.en">Whisper base.en · OpenAI / Xenova</a><br>
 <a href="https://huggingface.co/teamwon/opus-mt-en-ko-onnx">Helsinki-NLP OPUS-MT · teamwon ONNX</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
 </details></main>
+<script id="vad" type="text/plain">
+async function createDetector(){
+ const url='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
+ const ort=await import(url+'ort.wasm.min.mjs');
+ ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths=url;
+ const response=await fetch('https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.28/dist/silero_vad_v5.onnx');
+ if(!response.ok)throw Error('음성 판별 모델 다운로드 실패');
+ const model=await ort.InferenceSession.create(await response.arrayBuffer(),{executionProviders:['wasm']});
+ const sr=new ort.Tensor('int64',BigInt64Array.of(16000n),[]);
+ let state=new ort.Tensor('float32',new Float32Array(256),[2,1,128]);
+ const windowed=new Float32Array(576);
+ return async frame=>{
+ windowed.set(frame,64);
+ const {output,stateN}=await model.run({input:new ort.Tensor('float32',windowed,[1,576]),state,sr});
+ state=stateN;windowed.copyWithin(0,512);
+ return output.data[0]
+ }
+}
+function segmenter(emit){
+ let frames=[],speech=0,gap=0,peak=0;
+ return (frame,p)=>{
+ frames.push(frame);
+ if(p>=.64){speech++;peak=Math.max(peak,p)}
+ if(p>=.42)gap=0;else gap++;
+ if(!speech){if(frames.length>10)frames.shift();return}
+ if((speech<4&&gap>=6)||gap>=22||frames.length>=280||(frames.length>=170&&gap>=6)){
+ if(speech>=7&&peak>=.85){
+ const take=frames.length-Math.max(0,gap-8);
+ const audio=new Float32Array(512*take);
+ for(let i=0;i<take;i++)audio.set(frames[i],512*i);
+ emit(audio)
+ }
+ frames=frames.slice(-Math.min(9,Math.max(1,gap)));speech=gap=peak=0
+ }
+ }
+}
+let chain=Promise.resolve(),score,pending=new Float32Array(0);
+const accept=segmenter(audio=>postMessage({audio},[audio.buffer]));
+onmessage=({data})=>{
+ chain=chain.then(async()=>{
+ if(!data){score=await createDetector();postMessage({ready:true});return}
+ const all=new Float32Array(pending.length+data.length);
+ all.set(pending);all.set(data,pending.length);
+ let pos=0,level=0;
+ while(pos+512<=all.length){
+ const frame=all.slice(pos,pos+512);pos+=512;
+ const p=await score(frame);accept(frame,p);
+ if(p>.6)level=Math.max(level,p)
+ }
+ pending=all.slice(pos);postMessage({level})
+ }).catch(e=>postMessage({error:String(e)}))
+}
+
+</script>
 <script id="engine" type="text/plain">
 const base='https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.6/dist/';
 let loaded;
@@ -59,13 +114,15 @@ async function models(progress){
  T.env.backends.onnx.wasm.numThreads=1;
  T.env.backends.onnx.wasm.wasmPaths={wasm:base+'ort-wasm-simd-threaded.jsep.wasm'};
  const name='teamwon/opus-mt-en-ko-onnx',options={dtype:'q8',device:'wasm',progress_callback:progress};
- const asr=await T.pipeline('automatic-speech-recognition','Xenova/whisper-tiny.en',options);
+ const asr=await T.pipeline('automatic-speech-recognition','Xenova/whisper-base.en',options);
  const source=await T.AutoTokenizer.from_pretrained(name);
  const data=await fetch('https://huggingface.co/'+name+'/resolve/main/tokenizer_target.json');
  const target=new T.PreTrainedTokenizer(await data.json(),{eos_token:'</s>',pad_token:'<pad>',unk_token:'<unk>'});
  const mt=await T.AutoModelForSeq2SeqLM.from_pretrained(name,options);
  return async samples=>{
- const en=(await asr(samples,{max_new_tokens:80})).text.trim();
+ const en=(await asr(samples,{max_new_tokens:96})).text
+ .replace(/\[[^\]]*\]|\([^)]*\)|[♪♫]/g,' ').replace(/\s+/g,' ').trim();
+ if(!/[a-z]/i.test(en)||/^(?:breathing|heavy breathing|silence|background noise|music|applause|laughter|sighs?|coughing)[.!?]*$/i.test(en))return;
  if(!en)return;
  const ids=await mt.generate({...source(en),max_new_tokens:104,num_beams:1});
  return [en,target.batch_decode(ids,{skip_special_tokens:true})[0].replace(/<unk>/g,'').trim()];
@@ -105,7 +162,7 @@ function resetWorker(){if(worker)URL.revokeObjectURL(worker.blob);worker?.termin
 function stop(message=''){
  const s=active;active=null;
  if(s){
- clearTimeout(s.wait);clearInterval(s.watch);
+ clearTimeout(s.wait);clearInterval(s.watch);clearTimeout(s.vadTimer);s.vad?.terminate();if(s.vadUrl)URL.revokeObjectURL(s.vadUrl);
  s.stream?.getTracks().forEach(t=>t.stop());s.node?.disconnect();s.ctx?.close().catch(()=>{});
  if(!ready||busy)resetWorker()
  }
@@ -129,7 +186,7 @@ function begin(s){
  if(active!==s)return;
  clearTimeout(s.wait);
  if(s.demo){pump(s);return}
- s.listening=true;show('듣고 있어요',true);
+ if(!s.vadReady)return show('말소리 판별 준비 중…');s.listening=true;show('듣고 있어요',true);
 }
 function prepare(s){
  if(active!==s)return;
@@ -152,34 +209,43 @@ function prepare(s){
  };
  w.postMessage(null);
 }
+function initVad(s){
+ const url=s.vadUrl=URL.createObjectURL(new Blob([$('vad').textContent],{type:'text/javascript'}));
+ const vad=s.vad=new Worker(url);
+ const failed=reason=>{if(active===s)stop('말소리 판별을 시작할 수 없습니다. 인터넷 연결을 확인하세요. '+reason)};
+ vad.onerror=e=>failed(e.message||'');
+ s.vadTimer=setTimeout(()=>failed('시간 초과'),120000);
+ vad.onmessage=({data:d})=>{
+ if(active!==s)return;
+ if(d.error)return failed(d.error);
+ if(d.ready){clearTimeout(s.vadTimer);s.vadReady=true;if(ready)begin(s);return}
+ if(d.audio){
+ if(s.queue.length>=5){s.queue.shift();$('msg').textContent='처리가 늦어져 일부 구간을 건너뛰었습니다.'}
+ s.queue.push(d.audio);pump(s)
+ }else{
+ $('level').value=d.level*100;
+ wave.style.transform='scaleY('+(0.15+d.level*.85)+')'
+ }
+ };
+ vad.postMessage(null)
+}
 function capture(s,event){
  if(active!==s)return;
  s.last=Date.now();
- const a=event.inputBuffer.getChannelData(0),rate=event.inputBuffer.sampleRate;
- let sum=0;for(const x of a)sum+=x*x;
- const rms=Math.sqrt(sum/a.length),level=Math.min(100,rms*950);
- $('level').value=level;wave.style.transform='scaleY('+(0.15+level/100)+')';
  if(!s.listening)return;
- const chunk=new Float32Array(Math.round(a.length*16000/rate));
- for(let j=0;j<chunk.length;j++)chunk[j]=a[Math.floor(j*rate/16000)]||0;
- const voice=rms>Math.max(.005,Math.min(.035,s.floor*2.8));
- if(!s.voiced)s.floor=.95*s.floor+.05*Math.min(rms,.014);
- s.blocks.push(chunk);s.count+=chunk.length;
- if(voice){s.voiced+=chunk.length;s.quiet=0}else s.quiet+=chunk.length;
- if(!s.voiced&&s.count>4800){s.count-=s.blocks.shift().length;return}
- if(s.count>=96000||s.quiet>=9000){
- if(s.voiced>=2600){
- const audio=new Float32Array(s.count);let pos=0;
- for(const block of s.blocks){audio.set(block,pos);pos+=block.length}
- if(s.queue.length>=5){s.queue.shift();$('msg').textContent='기기 처리 속도가 느려 일부 구간을 건너뛰었습니다.'}
- s.queue.push(audio);pump(s)
+ const a=event.inputBuffer.getChannelData(0),ratio=event.inputBuffer.sampleRate/16000;
+ const data=new Float32Array(Math.round(a.length/ratio));
+ for(let i=0;i<data.length;i++){
+ const start=i*ratio,end=Math.min(a.length,start+ratio);
+ let sum=0;
+ for(let j=Math.floor(start);j<end;j++)sum+=a[j]*(Math.min(end,j+1)-Math.max(start,j));
+ data[i]=sum/(end-start)
  }
- s.count=s.quiet=s.voiced=0;s.blocks=[]
- }
+ s.vad.postMessage(data,[data.buffer])
 }
 async function start(demo){
  if(active)return stop();
- const s=active={demo,queue:[],blocks:[],count:0,quiet:0,voiced:0,floor:.002};
+ const s=active={demo,queue:[]};
  $('msg').textContent='';sample.disabled=true;go.className='stop';go.textContent='■　중지';
  try{
  if(demo){
@@ -197,7 +263,7 @@ async function start(demo){
  s.stream=stream;s.last=Date.now();
  const track=stream.getAudioTracks()[0];
  track.onended=()=>{if(active===s)stop('기기가 마이크 사용을 종료했습니다. 통화를 종료하고 다시 시작하세요.')};
- s.input=ctx.createMediaStreamSource(stream);
+ initVad(s);s.input=ctx.createMediaStreamSource(stream);
  s.node=ctx.createScriptProcessor(4096,1,1);s.node.onaudioprocess=e=>capture(s,e);
  s.input.connect(s.node);s.node.connect(ctx.destination);
  s.watch=setInterval(()=>{
